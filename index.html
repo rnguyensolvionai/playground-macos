@@ -1,34 +1,518 @@
-<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#000000" />
-    <meta
-      name="description"
-      content="Xiaohan Zou's portfolio in macOS style."
-    />
+// src/index.ts
 
-    <link rel="icon" href="/logo/favicon.svg" />
-    <link rel="apple-touch-icon" href="/logo/logo192.png" />
-    <!--
-      manifest.json provides metadata used when your web app is installed on a
-      user's mobile device or desktop. See https://developers.google.com/web/fundamentals/web-app-manifest/
-    -->
-    <link rel="manifest" href="/manifest.json" />
+type PieceType = 'pawn' | 'knight' | 'bishop' | 'rook' | 'queen' | 'king';
+type PieceColor = 'white' | 'black';
 
-    <title>Xiaohan Zou's Portfolio</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/index.tsx"></script>
+interface Piece {
+  type: PieceType;
+  color: PieceColor;
+  hasMoved?: boolean;
+}
 
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-DSL4Z03NFE"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){ dataLayer.push(arguments); }
-      gtag("js", new Date());
-      gtag("config", "G-DSL4Z03NFE");
-    </script>
-  </body>
-</html>
+interface Position {
+  row: number;
+  col: number;
+}
+
+interface MoveRecord {
+  from: Position;
+  to: Position;
+  piece: Piece;
+  captured?: Piece | null;
+  promotion?: PieceType;
+}
+
+interface Game {
+  board: (Piece | null)[][];
+  currentPlayer: PieceColor;
+  status: string;
+  capturedPieces: Piece[];
+  moveHistory: MoveRecord[];
+  enPassantTarget: Position | null;
+  castlingRights: {
+    white: { kingSide: boolean; queenSide: boolean };
+    black: { kingSide: boolean; queenSide: boolean };
+  };
+}
+
+function cloneBoard(board: (Piece | null)[][]): (Piece | null)[][] {
+  return board.map(row => row.map(cell => cell ? { ...cell } : null));
+}
+
+function cloneGame(game: Game): Game {
+  return {
+    board: cloneBoard(game.board),
+    currentPlayer: game.currentPlayer,
+    status: game.status,
+    capturedPieces: [...game.capturedPieces.map(p => ({ ...p }))],
+    moveHistory: [...game.moveHistory.map(m => ({ ...m, piece: { ...m.piece }, captured: m.captured ? { ...m.captured } : m.captured, from: { ...m.from }, to: { ...m.to } }))],
+    enPassantTarget: game.enPassantTarget ? { ...game.enPassantTarget } : null,
+    castlingRights: {
+      white: { ...game.castlingRights.white },
+      black: { ...game.castlingRights.black },
+    },
+  };
+}
+
+function inBounds(row: number, col: number): boolean {
+  return row >= 0 && row < 8 && col >= 0 && col < 8;
+}
+
+function createGame(): Game {
+  const board: (Piece | null)[][] = Array.from({ length: 8 }, () => Array(8).fill(null));
+
+  const backRankOrder: PieceType[] = ['rook', 'knight', 'bishop', 'queen', 'king', 'bishop', 'knight', 'rook'];
+
+  for (let col = 0; col < 8; col++) {
+    board[0][col] = { type: backRankOrder[col], color: 'black' };
+    board[1][col] = { type: 'pawn', color: 'black' };
+    board[6][col] = { type: 'pawn', color: 'white' };
+    board[7][col] = { type: backRankOrder[col], color: 'white' };
+  }
+
+  return {
+    board,
+    currentPlayer: 'white',
+    status: 'playing',
+    capturedPieces: [],
+    moveHistory: [],
+    enPassantTarget: null,
+    castlingRights: {
+      white: { kingSide: true, queenSide: true },
+      black: { kingSide: true, queenSide: true },
+    },
+  };
+}
+
+function getBoard(game: Game): (Piece | null)[][] {
+  if (!game) throw new Error('Game is null or undefined');
+  return game.board;
+}
+
+function getCurrentPlayer(game: Game): PieceColor {
+  if (!game) throw new Error('Game is null or undefined');
+  return game.currentPlayer;
+}
+
+function getGameStatus(game: Game): string {
+  if (!game) throw new Error('Game is null or undefined');
+  return game.status;
+}
+
+function findKing(board: (Piece | null)[][], color: PieceColor): Position | null {
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (p && p.type === 'king' && p.color === color) {
+        return { row: r, col: c };
+      }
+    }
+  }
+  return null;
+}
+
+function isSquareAttackedBy(board: (Piece | null)[][], pos: Position, attackerColor: PieceColor): boolean {
+  // Check pawn attacks
+  const pawnDir = attackerColor === 'white' ? 1 : -1;
+  for (const dc of [-1, 1]) {
+    const pr = pos.row + pawnDir;
+    const pc = pos.col + dc;
+    if (inBounds(pr, pc)) {
+      const p = board[pr][pc];
+      if (p && p.type === 'pawn' && p.color === attackerColor) return true;
+    }
+  }
+
+  // Check knight attacks
+  const knightMoves = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+  for (const [dr, dc] of knightMoves) {
+    const nr = pos.row + dr;
+    const nc = pos.col + dc;
+    if (inBounds(nr, nc)) {
+      const p = board[nr][nc];
+      if (p && p.type === 'knight' && p.color === attackerColor) return true;
+    }
+  }
+
+  // Check king attacks
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      if (dr === 0 && dc === 0) continue;
+      const nr = pos.row + dr;
+      const nc = pos.col + dc;
+      if (inBounds(nr, nc)) {
+        const p = board[nr][nc];
+        if (p && p.type === 'king' && p.color === attackerColor) return true;
+      }
+    }
+  }
+
+  // Check sliding pieces (rook/queen for straight, bishop/queen for diagonal)
+  const straightDirs = [[0,1],[0,-1],[1,0],[-1,0]];
+  for (const [dr, dc] of straightDirs) {
+    let nr = pos.row + dr;
+    let nc = pos.col + dc;
+    while (inBounds(nr, nc)) {
+      const p = board[nr][nc];
+      if (p) {
+        if (p.color === attackerColor && (p.type === 'rook' || p.type === 'queen')) return true;
+        break;
+      }
+      nr += dr;
+      nc += dc;
+    }
+  }
+
+  const diagDirs = [[1,1],[1,-1],[-1,1],[-1,-1]];
+  for (const [dr, dc] of diagDirs) {
+    let nr = pos.row + dr;
+    let nc = pos.col + dc;
+    while (inBounds(nr, nc)) {
+      const p = board[nr][nc];
+      if (p) {
+        if (p.color === attackerColor && (p.type === 'bishop' || p.type === 'queen')) return true;
+        break;
+      }
+      nr += dr;
+      nc += dc;
+    }
+  }
+
+  return false;
+}
+
+function isKingInCheck(board: (Piece | null)[][], color: PieceColor): boolean {
+  const kingPos = findKing(board, color);
+  if (!kingPos) return false;
+  const opponentColor = color === 'white' ? 'black' : 'white';
+  return isSquareAttackedBy(board, kingPos, opponentColor);
+}
+
+function getRawMoves(board: (Piece | null)[][], pos: Position, enPassantTarget: Position | null, castlingRights: Game['castlingRights']): Position[] {
+  const piece = board[pos.row][pos.col];
+  if (!piece) return [];
+
+  const moves: Position[] = [];
+  const color = piece.color;
+
+  switch (piece.type) {
+    case 'pawn': {
+      const dir = color === 'white' ? -1 : 1;
+      const startRow = color === 'white' ? 6 : 1;
+
+      // Forward one
+      const fRow = pos.row + dir;
+      if (inBounds(fRow, pos.col) && !board[fRow][pos.col]) {
+        moves.push({ row: fRow, col: pos.col });
+        // Forward two from start
+        const f2Row = pos.row + 2 * dir;
+        if (pos.row === startRow && inBounds(f2Row, pos.col) && !board[f2Row][pos.col]) {
+          moves.push({ row: f2Row, col: pos.col });
+        }
+      }
+
+      // Diagonal captures
+      for (const dc of [-1, 1]) {
+        const cr = pos.row + dir;
+        const cc = pos.col + dc;
+        if (inBounds(cr, cc)) {
+          const target = board[cr][cc];
+          if (target && target.color !== color) {
+            moves.push({ row: cr, col: cc });
+          }
+          // En passant
+          if (enPassantTarget && enPassantTarget.row === cr && enPassantTarget.col === cc) {
+            moves.push({ row: cr, col: cc });
+          }
+        }
+      }
+      break;
+    }
+    case 'knight': {
+      const knightOffsets = [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]];
+      for (const [dr, dc] of knightOffsets) {
+        const nr = pos.row + dr;
+        const nc = pos.col + dc;
+        if (inBounds(nr, nc)) {
+          const target = board[nr][nc];
+          if (!target || target.color !== color) {
+            moves.push({ row: nr, col: nc });
+          }
+        }
+      }
+      break;
+    }
+    case 'bishop': {
+      const bishopDirs = [[1,1],[1,-1],[-1,1],[-1,-1]];
+      for (const [dr, dc] of bishopDirs) {
+        let nr = pos.row + dr;
+        let nc = pos.col + dc;
+        while (inBounds(nr, nc)) {
+          const target = board[nr][nc];
+          if (target) {
+            if (target.color !== color) moves.push({ row: nr, col: nc });
+            break;
+          }
+          moves.push({ row: nr, col: nc });
+          nr += dr;
+          nc += dc;
+        }
+      }
+      break;
+    }
+    case 'rook': {
+      const rookDirs = [[0,1],[0,-1],[1,0],[-1,0]];
+      for (const [dr, dc] of rookDirs) {
+        let nr = pos.row + dr;
+        let nc = pos.col + dc;
+        while (inBounds(nr, nc)) {
+          const target = board[nr][nc];
+          if (target) {
+            if (target.color !== color) moves.push({ row: nr, col: nc });
+            break;
+          }
+          moves.push({ row: nr, col: nc });
+          nr += dr;
+          nc += dc;
+        }
+      }
+      break;
+    }
+    case 'queen': {
+      const queenDirs = [[0,1],[0,-1],[1,0],[-1,0],[1,1],[1,-1],[-1,1],[-1,-1]];
+      for (const [dr, dc] of queenDirs) {
+        let nr = pos.row + dr;
+        let nc = pos.col + dc;
+        while (inBounds(nr, nc)) {
+          const target = board[nr][nc];
+          if (target) {
+            if (target.color !== color) moves.push({ row: nr, col: nc });
+            break;
+          }
+          moves.push({ row: nr, col: nc });
+          nr += dr;
+          nc += dc;
+        }
+      }
+      break;
+    }
+    case 'king': {
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if (dr === 0 && dc === 0) continue;
+          const nr = pos.row + dr;
+          const nc = pos.col + dc;
+          if (inBounds(nr, nc)) {
+            const target = board[nr][nc];
+            if (!target || target.color !== color) {
+              moves.push({ row: nr, col: nc });
+            }
+          }
+        }
+      }
+
+      // Castling
+      const cr = castlingRights[color];
+      const opponentColor = color === 'white' ? 'black' : 'white';
+      const kingRow = color === 'white' ? 7 : 0;
+
+      if (pos.row === kingRow && pos.col === 4 && !piece.hasMoved) {
+        // Don't castle out of check
+        if (!isSquareAttackedBy(board, pos, opponentColor)) {
+          // Kingside
+          if (cr.kingSide) {
+            const rookPiece = board[kingRow][7];
+            if (rookPiece && rookPiece.type === 'rook' && rookPiece.color === color && !rookPiece.hasMoved) {
+              if (!board[kingRow][5] && !board[kingRow][6]) {
+                if (!isSquareAttackedBy(board, { row: kingRow, col: 5 }, opponentColor) &&
+                    !isSquareAttackedBy(board, { row: kingRow, col: 6 }, opponentColor)) {
+                  moves.push({ row: kingRow, col: 6 });
+                }
+              }
+            }
+          }
+          // Queenside
+          if (cr.queenSide) {
+            const rookPiece = board[kingRow][0];
+            if (rookPiece && rookPiece.type === 'rook' && rookPiece.color === color && !rookPiece.hasMoved) {
+              if (!board[kingRow][1] && !board[kingRow][2] && !board[kingRow][3]) {
+                if (!isSquareAttackedBy(board, { row: kingRow, col: 2 }, opponentColor) &&
+                    !isSquareAttackedBy(board, { row: kingRow, col: 3 }, opponentColor)) {
+                  moves.push({ row: kingRow, col: 2 });
+                }
+              }
+            }
+          }
+        }
+      }
+      break;
+    }
+  }
+
+  return moves;
+}
+
+function filterLegalMoves(board: (Piece | null)[][], pos: Position, rawMoves: Position[], color: PieceColor, enPassantTarget: Position | null): Position[] {
+  const legal: Position[] = [];
+  const piece = board[pos.row][pos.col];
+  if (!piece) return legal;
+
+  for (const move of rawMoves) {
+    const testBoard = cloneBoard(board);
+    testBoard[move.row][move.col] = { ...piece, hasMoved: true };
+    testBoard[pos.row][pos.col] = null;
+
+    // Handle en passant capture on test board
+    if (piece.type === 'pawn' && enPassantTarget && move.row === enPassantTarget.row && move.col === enPassantTarget.col) {
+      const capturedPawnRow = pos.row;
+      testBoard[capturedPawnRow][move.col] = null;
+    }
+
+    if (!isKingInCheck(testBoard, color)) {
+      legal.push(move);
+    }
+  }
+
+  return legal;
+}
+
+function getLegalMoves(game: Game, pos: Position): Position[] {
+  if (!game) throw new Error('Game is null or undefined');
+  if (!inBounds(pos.row, pos.col)) return [];
+
+  const piece = game.board[pos.row][pos.col];
+  if (!piece) return [];
+  if (piece.color !== game.currentPlayer) return [];
+
+  const rawMoves = getRawMoves(game.board, pos, game.enPassantTarget, game.castlingRights);
+  return filterLegalMoves(game.board, pos, rawMoves, piece.color, game.enPassantTarget);
+}
+
+function hasAnyLegalMoves(game: Game, color: PieceColor): boolean {
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const piece = game.board[r][c];
+      if (piece && piece.color === color) {
+        const tempGame = { ...game, currentPlayer: color };
+        const moves = getLegalMoves(tempGame, { row: r, col: c });
+        if (moves.length > 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function movePiece(game: Game, from: Position, to: Position, promotion?: PieceType): Game {
+  if (!game) throw new Error('Game is null or undefined');
+
+  const piece = game.board[from.row][from.col];
+  if (!piece) return game;
+  if (piece.color !== game.currentPlayer) return game;
+
+  const legalMoves = getLegalMoves(game, from);
+  const isLegal = legalMoves.some(m => m.row === to.row && m.col === to.col);
+  if (!isLegal) return game;
+
+  const newGame = cloneGame(game);
+  const movingPiece = { ...piece, hasMoved: true };
+  let captured: Piece | null = newGame.board[to.row][to.col];
+
+  // En passant capture
+  let isEnPassant = false;
+  if (piece.type === 'pawn' && game.enPassantTarget && to.row === game.enPassantTarget.row && to.col === game.enPassantTarget.col) {
+    isEnPassant = true;
+    captured = newGame.board[from.row][to.col];
+    newGame.board[from.row][to.col] = null;
+  }
+
+  // Execute move
+  newGame.board[to.row][to.col] = movingPiece;
+  newGame.board[from.row][from.col] = null;
+
+  // Pawn promotion
+  if (piece.type === 'pawn') {
+    const promoRow = piece.color === 'white' ? 0 : 7;
+    if (to.row === promoRow) {
+      const promoType = promotion || 'queen';
+      newGame.board[to.row][to.col] = { type: promoType, color: piece.color, hasMoved: true };
+    }
+  }
+
+  // Castling: move the rook
+  if (piece.type === 'king' && Math.abs(to.col - from.col) === 2) {
+    const kingRow = from.row;
+    if (to.col === 6) {
+      // Kingside
+      newGame.board[kingRow][5] = { ...newGame.board[kingRow][7]!, hasMoved: true };
+      newGame.board[kingRow][7] = null;
+    } else if (to.col === 2) {
+      // Queenside
+      newGame.board[kingRow][3] = { ...newGame.board[kingRow][0]!, hasMoved: true };
+      newGame.board[kingRow][0] = null;
+    }
+  }
+
+  // Update en passant target
+  newGame.enPassantTarget = null;
+  if (piece.type === 'pawn' && Math.abs(to.row - from.row) === 2) {
+    const epRow = (from.row + to.row) / 2;
+    newGame.enPassantTarget = { row: epRow, col: to.col };
+  }
+
+  // Update castling rights
+  if (piece.type === 'king') {
+    newGame.castlingRights[piece.color].kingSide = false;
+    newGame.castlingRights[piece.color].queenSide = false;
+  }
+  if (piece.type === 'rook') {
+    if (from.col === 0) newGame.castlingRights[piece.color].queenSide = false;
+    if (from.col === 7) newGame.castlingRights[piece.color].kingSide = false;
+  }
+  // If a rook is captured, update castling rights for opponent
+  if (captured && captured.type === 'rook') {
+    const capturedColor = captured.color;
+    if (to.col === 0) newGame.castlingRights[capturedColor].queenSide = false;
+    if (to.col === 7) newGame.castlingRights[capturedColor].kingSide = false;
+  }
+
+  // Record captured piece
+  if (captured) {
+    newGame.capturedPieces.push(captured);
+  }
+
+  // Record move
+  newGame.moveHistory.push({
+    from: { ...from },
+    to: { ...to },
+    piece: { ...piece },
+    captured: captured || null,
+    promotion: promotion,
+  });
+
+  // Switch turns
+  newGame.currentPlayer = piece.color === 'white' ? 'black' : 'white';
+
+  // Check game status
+  const opponent = newGame.currentPlayer;
+  const inCheck = isKingInCheck(newGame.board, opponent);
+  const hasLegal = hasAnyLegalMoves(newGame, opponent);
+
+  if (inCheck && !hasLegal) {
+    newGame.status = 'checkmate';
+  } else if (!inCheck && !hasLegal) {
+    newGame.status = 'stalemate';
+  } else if (inCheck) {
+    newGame.status = 'check';
+  } else {
+    newGame.status = 'playing';
+  }
+
+  return newGame;
+}
+
+function restartGame(_game: Game): Game {
+  return createGame();
+}
+
+export { createGame, movePiece, getBoard, getCurrentPlayer, getLegalMoves, getGameStatus, restartGame };
+export type { Game, Piece, Position, PieceType, PieceColor };
