@@ -3,3 +3,69 @@
 @import "./component.css";
 @import "./bear.css";
 @import "./typora.css";
+
+/* --------- Custom Scrollbar Styles --------- */
+
+/* Firefox compatibility — light mode */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.2) transparent;
+}
+
+/* WebKit — light mode (base styles) */
+*::-webkit-scrollbar {
+  width: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 4px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.4);
+}
+
+/* Dark mode via .dark class — Firefox */
+.dark html {
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+/* Dark mode via .dark class — WebKit */
+.dark *::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.dark *::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+}
+
+.dark *::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.4);
+}
+
+/* Dark mode via OS preference — Firefox */
+@media (prefers-color-scheme: dark) {
+  html {
+    scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+  }
+
+  /* WebKit */
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 4px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.4);
+  }
+}
