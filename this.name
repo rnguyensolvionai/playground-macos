@@ -1,0 +1,43 @@
+// bloom-deps:
+import * as http from 'http';
+
+export class ShutdownTimeoutError extends Error {
+  constructor(message: string = 'Server shutdown timed out after 10 seconds') {
+    super(message);
+    this.name = 'ShutdownTimeoutError';
+    Object.setPrototypeOf(this, ShutdownTimeoutError.prototype);
+  }
+}
+
+export const server: http.Server = http.createServer((req, res) => {
+  res.writeHead(200);
+  res.end('OK');
+});
+
+export function shutdown(): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timeoutMs = 10000;
+
+    const timer = setTimeout(() => {
+      reject(new ShutdownTimeoutError());
+    }, timeoutMs);
+
+    try {
+      server.close((err?: Error) => {
+        clearTimeout(timer);
+        if (err) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      });
+    } catch (err: unknown) {
+      clearTimeout(timer);
+      if (err instanceof Error) {
+        reject(err);
+      } else {
+        reject(new Error(String(err)));
+      }
+    }
+  });
+}
